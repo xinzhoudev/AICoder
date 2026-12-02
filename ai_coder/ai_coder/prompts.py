@@ -15,6 +15,8 @@ FILE_FORMAT = (
 
 CODE_RULES = (
     "Python 3.10+, standard library only unless the spec explicitly allows a package. "
+    "The code must run on Python 3.10: start every module with `from __future__ import annotations` "
+    "and use no newer syntax (no `except*`, no `type X = ...`, no `class C[T]`). "
     "All modules live in one package named after app_name, plus main.py at the root as the entry point "
     "(argparse CLI, `if __name__ == '__main__': main()`). "
     "No network or email is sent at import time or in tests: make side effects injectable "

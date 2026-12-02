@@ -186,3 +186,64 @@ def test_openai_client_json_mode_with_fallback(monkeypatch):
     assert len(payloads) == 3 and "response_format" not in payloads[2]
     client.chat("coder", "s", "u")  # plain calls never send it
     assert "response_format" not in payloads[3]
+
+
+def test_run_tests_does_not_inherit_stdin(tmp_path, monkeypatch):
+    """pytest must not inherit the MCP stdin pipe (that hangs on Windows)."""
+    import subprocess
+    seen = {}
+    real_run = subprocess.run
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr(subprocess, "run", spy)
+    ws = Workspace(tmp_path)
+    ws.write_files({"tests/test_ok.py": "def test_ok():\n    assert True\n"})
+    assert ws.run_tests(timeout=60)["success"]
+    assert seen["stdin"] is subprocess.DEVNULL
+
+
+
+# ---- Python 3.10-3.13 compatibility of generated code ---------------------------------
+
+def test_future_annotations_go_after_docstring_and_comments():
+    """The future import is placed after header comments and the module docstring."""
+    from ai_coder.workspace import FUTURE_ANNOTATIONS, add_future_annotations
+    source = '# Author: Me\n"""Module docstring."""\n\nimport os\n\n\ndef f(x: int) -> int:\n    return x\n'
+    lines = add_future_annotations(source).splitlines()
+    assert lines[:3] == ["# Author: Me", '"""Module docstring."""', FUTURE_ANNOTATIONS]
+    no_doc = add_future_annotations("# c\nimport os\nX: int = 1\n").splitlines()
+    assert no_doc == ["# c", FUTURE_ANNOTATIONS, "import os", "X: int = 1"]
+
+
+def test_future_annotations_leaves_other_code_alone():
+    """No annotations, already present, or not parseable: the source is unchanged."""
+    from ai_coder.workspace import add_future_annotations
+    for source in ("x = 1\n", "from __future__ import annotations\ndef f(a: int): pass\n",
+                   "def f(:\n", "", '"""Only a docstring."""'):
+        assert add_future_annotations(source) == source
+    windows = 'def f(a: int):\r\n    return a\r\n'
+    assert add_future_annotations(windows).startswith("from __future__ import annotations\r\n")
+
+
+def test_written_module_with_new_style_annotation_imports_on_this_python(tmp_path):
+    """`callable | None` fails at import on Python 3.10-3.13 unless annotations are deferred."""
+    import subprocess
+    import sys
+    Workspace(tmp_path).write_files({"mod.py": (
+        '"""Sends things."""\n\n\ndef send(sender: callable | None = None) -> None:\n'
+        '    """Send."""\n    return None\n')})
+    proc = subprocess.run([sys.executable, "-c", "import mod"], cwd=tmp_path, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "from __future__ import annotations" in (tmp_path / "mod.py").read_text()
+
+
+def test_check_syntax_rejects_syntax_newer_than_python_310(tmp_path):
+    """Syntax from Python 3.11+ is reported even when AI Coder itself runs on a newer Python."""
+    ws = Workspace(tmp_path)
+    ws.write_files({"ok.py": "x = 1\n",
+                    "groups.py": "try:\n    pass\nexcept* ValueError:\n    pass\n",
+                    "alias.py": "type Number = int\n"})
+    bad = sorted(e["path"] for e in ws.check_syntax())
+    assert bad == ["alias.py", "groups.py"]

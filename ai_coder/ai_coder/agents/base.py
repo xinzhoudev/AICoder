@@ -44,6 +44,7 @@ class BaseAgent:
 
     async def ask(self, system: str, user: str, max_tokens: int = 4096, json_mode: bool = False) -> str:
         """Make one LLM call in a worker thread and record its token usage."""
+        max_tokens = max(1, int(max_tokens * getattr(self.settings, "output_scale", 1.0)))
         text, record = await asyncio.to_thread(
             self.client.chat, self.role, system, user, max_tokens, json_mode)
         self.usage.append(record.to_dict())
@@ -74,13 +75,22 @@ class BaseAgent:
         error, so the orchestrator can still count the tokens spent."""
         try:
             result = await work(*args)
-        except (LLMError, AgentError) as exc:
-            return {"ok": False, "error": f"{self.role}: {exc}", "usage": self.take_usage()}
+        except Exception as exc:  # report every failure, with the tokens already spent
+            cause = root_cause(exc)
+            text = str(cause) if isinstance(cause, (LLMError, AgentError)) else f"{type(cause).__name__}: {cause}"
+            return {"ok": False, "error": f"{self.role}: {text}", "usage": self.take_usage()}
         return {"ok": True, **result, "usage": self.take_usage()}
 
     def register(self, mcp: FastMCP) -> None:
         """Expose this agent's skill as an MCP tool on `mcp`."""
         raise NotImplementedError
+
+
+def root_cause(exc: BaseException) -> BaseException:
+    """Unwrap the ExceptionGroups that the MCP client's task groups wrap errors in."""
+    while getattr(exc, "exceptions", None):
+        exc = exc.exceptions[0]
+    return exc
 
 
 def spec_brief(spec: dict) -> str:

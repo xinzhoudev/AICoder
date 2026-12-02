@@ -226,7 +226,7 @@ function showResult(j) {
   $("specview").textContent = "SPEC (Analyst)\n" + JSON.stringify(r.spec, null, 2) + "\n\nDESIGN (Architect)\n" + JSON.stringify(r.design, null, 2);
 }
 
-// Per-round test results of the Debugger loop (kept, rolled back or stopped early).
+// Per-round test results of the Debugger loop (kept, rolled back, or no change; up to MAX_FIX_ROUNDS).
 function showRounds(rounds) {
   const body = $("rounds").querySelector("tbody"); body.innerHTML = "";
   rounds.forEach(rd => {

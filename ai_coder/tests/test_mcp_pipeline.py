@@ -104,14 +104,19 @@ def test_web_ui_endpoints():
 
 def _debug_loop_with_fake_debugger(project, new_source, settings=None):
     """Run the orchestrator's debug loop against a real workspace server,
-    with a fake Debugger that writes `new_source` into analytics.py."""
+    with a fake Debugger that writes `new_source` into analytics.py
+    (or changes nothing when `new_source` is None)."""
     target = "customer_feedback_tracker/analytics.py"
     orch = Orchestrator(settings or Settings(provider="mock", max_fix_rounds=2))
     calls = []
+    inputs = []
 
     async def fake_call_agent(session, role, tool, args):
         """Fake Debugger: overwrite analytics.py and report it as changed."""
         calls.append(role)
+        inputs.append(args["test_output"])
+        if new_source is None:
+            return {"ok": True, "changed": [], "syntax_errors": []}
         (project / target).write_text(new_source)
         return {"ok": True, "changed": [target], "syntax_errors": []}
 
@@ -125,20 +130,33 @@ def _debug_loop_with_fake_debugger(project, new_source, settings=None):
         return report, result
 
     report, result = run(go())
-    return report, result, calls
+    return report, result, calls, inputs
 
 
-def test_debug_loop_rolls_back_a_round_that_makes_things_worse(reference_project):
-    """A Debugger round that makes tests worse is undone and the loop stops."""
+def test_debug_loop_rolls_back_bad_rounds_and_keeps_trying(reference_project):
+    """Each round that makes tests worse is undone, and the loop tries again until rounds run out."""
     analytics = reference_project / "customer_feedback_tracker" / "analytics.py"
     broken_once = analytics.read_text().replace("promoters - detractors", "promoters + detractors")
     analytics.write_text(broken_once)
 
-    report, result, calls = _debug_loop_with_fake_debugger(reference_project, "def oops(:\n")
-    assert calls == ["debugger"]  # stopped after the bad round instead of trying again
-    assert analytics.read_text() == broken_once  # the bad edit was undone
-    assert [r["outcome"] for r in result.rounds] == ["initial run", "worse, rolled back"]
+    report, result, calls, inputs = _debug_loop_with_fake_debugger(reference_project, "def oops(:\n")
+    assert calls == ["debugger", "debugger"]  # did not stop after the first bad round
+    assert analytics.read_text() == broken_once  # every bad edit was undone
+    assert [r["outcome"] for r in result.rounds] == ["initial run", "worse, rolled back", "worse, rolled back"]
     assert report["failed"] >= 1 and result.rounds[0]["failed"] == report["failed"]
+    assert "NOTE FROM THE ORCHESTRATOR" not in inputs[0]
+    assert "made the results worse" in inputs[1] and "Do not repeat" in inputs[1]
+
+
+def test_debug_loop_retries_when_debugger_changes_nothing(reference_project):
+    """A round that changes no file does not end the loop; the next round is told so."""
+    analytics = reference_project / "customer_feedback_tracker" / "analytics.py"
+    analytics.write_text(analytics.read_text().replace("promoters - detractors", "promoters + detractors"))
+
+    report, result, calls, inputs = _debug_loop_with_fake_debugger(reference_project, None)
+    assert calls == ["debugger", "debugger"] and not report["success"]
+    assert [r["outcome"] for r in result.rounds] == ["initial run", "no changes", "no changes"]
+    assert "changed no file" in inputs[1]
 
 
 def test_debug_loop_keeps_a_round_that_fixes_the_tests(reference_project):
@@ -147,7 +165,7 @@ def test_debug_loop_keeps_a_round_that_fixes_the_tests(reference_project):
     good = analytics.read_text()
     analytics.write_text(good.replace("promoters - detractors", "promoters + detractors"))
 
-    report, result, calls = _debug_loop_with_fake_debugger(reference_project, good)
+    report, result, calls, _ = _debug_loop_with_fake_debugger(reference_project, good)
     assert calls == ["debugger"] and report["success"]
     assert analytics.read_text() == good
     assert [r["outcome"] for r in result.rounds] == ["initial run", "improved, kept"]

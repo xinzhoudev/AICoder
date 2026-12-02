@@ -22,6 +22,57 @@ SKIP_DIRS = {"__pycache__", ".pytest_cache", ".git", ".venv", "venv"}
 # secrets and never handed to generated code (it is untrusted LLM output).
 SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
 
+# Oldest Python the generated code must run on (NFR1: Python 3.10+).
+MIN_PYTHON = (3, 10)
+FUTURE_ANNOTATIONS = "from __future__ import annotations"
+_FUTURE_RE = re.compile(r"^\s*from\s+__future__\s+import\s+[^\n]*\bannotations\b", re.M)
+
+
+def _has_annotations(tree: ast.AST) -> bool:
+    """True if the module uses any type annotation (variables, arguments or return values)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = node.args
+            every = args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]
+            if node.returns is not None or any(a is not None and a.annotation is not None for a in every):
+                return True
+    return False
+
+
+def add_future_annotations(source: str) -> str:
+    """Insert `from __future__ import annotations` into a module that uses annotations.
+
+    Without it, Python 3.10-3.13 evaluate annotations when a function is
+    defined, so code written for 3.14 (e.g. `cb: callable | None`) crashes on
+    import. The line goes after the module docstring (comments may precede it).
+    Source that already has it, has no annotations or does not parse is
+    returned unchanged. Costs no LLM tokens."""
+    if _FUTURE_RE.search(source):
+        return source
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    if not tree.body or not _has_annotations(tree):
+        return source
+    first = tree.body[0]
+    has_docstring = (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+                     and isinstance(first.value.value, str))
+    index = first.end_lineno if has_docstring else first.lineno - 1
+    newline = "\r\n" if "\r\n" in source else "\n"
+    lines = source.splitlines(keepends=True)
+    if index > 0 and not lines[index - 1].endswith(("\n", "\r")):
+        lines[index - 1] += newline
+    lines.insert(index, FUTURE_ANNOTATIONS + newline)
+    patched = "".join(lines)
+    try:
+        compile(patched, "<generated>", "exec")
+    except SyntaxError:
+        return source
+    return patched
+
 
 def safe_test_env(base: dict[str, str] | None = None) -> dict[str, str]:
     """Copy of the environment without secrets, for running generated code.
@@ -55,6 +106,8 @@ class Workspace:
         for rel, content in files.items():
             path = self._safe(rel)
             path.parent.mkdir(parents=True, exist_ok=True)
+            if rel.endswith(".py"):
+                content = add_future_annotations(content)  # keeps generated code working on 3.10-3.13
             path.write_text(content, encoding="utf-8")
             written.append(rel)
         return written
@@ -86,14 +139,24 @@ class Workspace:
                 and (include_tests or not f.startswith("tests/"))]
 
     def check_syntax(self) -> list[dict]:
-        """Compile every .py file; return a list of {path, error} for failures."""
+        """Compile every .py file; return a list of {path, error} for failures.
+
+        Also rejects syntax newer than Python 3.10 (e.g. `except*`, `type X = ...`,
+        `class C[T]`), even when the Python running AI Coder is newer, so the
+        Coder repairs it before the project ships."""
         errors = []
+        version = ".".join(map(str, MIN_PYTHON))
         for rel in self.python_files():
             source = self.read_file(rel)
             try:
                 compile(source, rel, "exec")
             except SyntaxError as exc:
                 errors.append({"path": rel, "error": f"line {exc.lineno}: {exc.msg}"})
+                continue
+            try:
+                ast.parse(source, rel, feature_version=MIN_PYTHON)
+            except SyntaxError as exc:
+                errors.append({"path": rel, "error": f"line {exc.lineno}: not valid on Python {version}: {exc.msg}"})
         return errors
 
     def extract_api(self) -> str:
@@ -127,8 +190,10 @@ class Workspace:
         cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "--color=no",
                "-p", "no:cacheprovider", "tests"]
         try:
+            # stdin=DEVNULL: inside the workspace MCP server, stdin is the MCP pipe. On Windows a
+            # child that inherits that pipe hangs until the timeout, so never let pytest see it.
             proc = subprocess.run(cmd, cwd=self.root, env=env, capture_output=True,
-                                  text=True, timeout=timeout)
+                                  stdin=subprocess.DEVNULL, text=True, timeout=timeout)
             output = proc.stdout + proc.stderr
             exit_code = proc.returncode
         except subprocess.TimeoutExpired as exc:

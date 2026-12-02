@@ -50,6 +50,19 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def _api_key() -> str:
+    """API key: LLM_API_KEY if set, else the key that matches LLM_BASE_URL.
+
+    Lets the key stay in an environment variable (PORTKEY_API_KEY or
+    GEMINI_API_KEY) instead of being written into .env."""
+    if os.environ.get("LLM_API_KEY"):
+        return os.environ["LLM_API_KEY"]
+    base = os.environ.get("LLM_BASE_URL", "").lower()
+    if "portkey" in base and os.environ.get("PORTKEY_API_KEY"):
+        return os.environ["PORTKEY_API_KEY"]
+    return os.environ.get("GEMINI_API_KEY") or os.environ.get("PORTKEY_API_KEY") or "not-needed"
+
+
 @dataclass
 class Settings:
     """All runtime settings for the LLM, the pipeline and the UI."""
@@ -58,8 +71,7 @@ class Settings:
     provider: str = field(default_factory=lambda: os.environ.get("LLM_PROVIDER", "ollama").lower())
     model: str = field(default_factory=lambda: os.environ.get("LLM_MODEL", "qwen2.5-coder:7b"))
     base_url: str = field(default_factory=lambda: os.environ.get("LLM_BASE_URL", ""))
-    api_key: str = field(default_factory=lambda: os.environ.get("LLM_API_KEY")
-                         or os.environ.get("GEMINI_API_KEY") or "not-needed")
+    api_key: str = field(default_factory=lambda: _api_key())
     temperature: float = field(default_factory=lambda: _float("LLM_TEMPERATURE", 0.2))
     num_ctx: int = field(default_factory=lambda: _int("LLM_NUM_CTX", 16384))
     request_timeout: int = field(default_factory=lambda: _int("LLM_TIMEOUT", 900))
@@ -67,9 +79,12 @@ class Settings:
     reasoning_effort: str = field(default_factory=lambda: os.environ.get("LLM_REASONING_EFFORT", ""))
     # Retries for rate limits (HTTP 429) and temporary server errors.
     max_retries: int = field(default_factory=lambda: _int("LLM_MAX_RETRIES", 4))
+    # Multiplies every agent's output-token cap. Raise it (e.g. 4) for "thinking" models,
+    # whose reasoning tokens count against the same output budget.
+    output_scale: float = field(default_factory=lambda: _float("LLM_OUTPUT_SCALE", 1.0))
 
     # Pipeline limits that bound token usage.
-    max_fix_rounds: int = field(default_factory=lambda: _int("MAX_FIX_ROUNDS", 2))
+    max_fix_rounds: int = field(default_factory=lambda: _int("MAX_FIX_ROUNDS", 5))
     test_timeout: int = field(default_factory=lambda: _int("TEST_TIMEOUT", 120))
     max_report_chars: int = field(default_factory=lambda: _int("MAX_REPORT_CHARS", 3500))
 

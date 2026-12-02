@@ -27,15 +27,21 @@ class CoderAgent(BaseAgent):
     tools = frozenset({"write_files", "check_syntax", "read_files"})
     max_tokens = 8192
     follow_up_tokens = 6144
+    max_follow_ups = 3          # extra calls at most, only when files are missing
+    files_per_follow_up = 3     # small batches so a reply is not cut off again
 
     async def implement(self, spec: dict, design: dict, workspace: str) -> dict:
         """Write the project's source files; return their paths and any syntax errors left."""
         prompt = f"SPEC:\n{spec_brief(spec)}\n\nDESIGN:\n{compact_json(design)}"
         files = extract_files(await self.ask(prompts.CODER, prompt, self.max_tokens))
         missing = [path for path in planned_paths(design) if path not in files]
-        if missing:
-            files.update(extract_files(await self.ask(prompts.CODER, missing_files_prompt(prompt, files, missing),
+        for _ in range(self.max_follow_ups):  # skipped or cut-off files, a few at a time
+            if not missing:
+                break
+            batch = missing[:self.files_per_follow_up]
+            files.update(extract_files(await self.ask(prompts.CODER, missing_files_prompt(prompt, files, batch),
                                                       self.follow_up_tokens)))
+            missing = [path for path in planned_paths(design) if path not in files]
         files = {path: text for path, text in files.items() if not path.startswith("tests/")}
         if not files:
             raise AgentError("the model returned no files in the expected format")

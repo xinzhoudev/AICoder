@@ -188,3 +188,64 @@ def test_agents_cannot_use_tools_outside_their_list(tmp_path):
 
     with pytest.raises(PermissionError):
         asyncio.run(go())
+
+
+# ---- added by patch_thinking_models.py -------------------------------------------------
+
+def test_error_inside_workspace_session_is_reported_with_usage(tmp_path):
+    """An error wrapped in an ExceptionGroup (as the MCP client does) is unwrapped, and tokens are kept."""
+    agent = make(TesterAgent, "no file blocks at all")
+
+    async def failing_inside_group(*args):
+        try:
+            await agent.write_tests(*args)
+        except Exception as exc:
+            try:
+                group = ExceptionGroup                # built in since Python 3.11
+            except NameError:
+                from exceptiongroup import ExceptionGroup as group  # backport, installed with anyio
+            raise group("unhandled errors in a TaskGroup", [exc])
+
+    result = serve(agent, failing_inside_group, {"app_name": "calc", "features": []}, str(tmp_path))
+    assert not result["ok"] and "TaskGroup" not in result["error"]
+    assert "no test files" in result["error"] and len(result["usage"]) == 1
+
+
+def test_output_scale_multiplies_the_token_cap():
+    """LLM_OUTPUT_SCALE raises every agent's output cap for thinking models."""
+    seen = []
+
+    class CapClient(ScriptedClient):
+        def chat(self, agent, system, user, max_tokens=4096, json_mode=False):
+            seen.append(max_tokens)
+            return super().chat(agent, system, user, max_tokens, json_mode)
+
+    settings = Settings(provider="mock", output_scale=4)
+    agent = ArchitectAgent(settings, CapClient('{"files": [{"path": "main.py"}]}'))
+    assert serve(agent, agent.design, {"app_name": "x"})["ok"]
+    assert seen == [ArchitectAgent.max_tokens * 4]
+
+
+def test_coder_requests_missing_files_in_batches(tmp_path):
+    """Cut-off files are asked for a few at a time until all are written."""
+    paths = [f"app/m{i}.py" for i in range(5)] + ["main.py"]
+    design = {"package": "app", "files": [{"path": p} for p in paths]}
+    agent = make(CoderAgent,
+                 block("app/m0.py", "A = 0"),
+                 block("app/m1.py", "A = 1") + block("app/m2.py", "A = 2") + block("app/m3.py", "A = 3"),
+                 block("app/m4.py", "A = 4") + block("main.py", "print(1)"))
+    result = serve(agent, agent.implement, {}, design, str(tmp_path))
+    assert result["ok"] and len(result["usage"]) == 3
+    assert "ONLY these missing files: app/m1.py, app/m2.py, app/m3.py" in agent.client.prompts[1]
+    assert set(paths) <= set(result["files"])
+
+
+def test_api_key_comes_from_portkey_env_var(monkeypatch):
+    """With a Portkey base URL and no LLM_API_KEY, PORTKEY_API_KEY is used."""
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.portkey.ai/v1")
+    monkeypatch.setenv("PORTKEY_API_KEY", "pk-from-env")
+    monkeypatch.setenv("GEMINI_API_KEY", "g-other")
+    assert Settings().api_key == "pk-from-env"
+    monkeypatch.setenv("LLM_API_KEY", "explicit")
+    assert Settings().api_key == "explicit"

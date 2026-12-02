@@ -86,8 +86,8 @@ pytest with an environment from which every variable whose name contains `KEY`, 
 The project is graded on token usage and API calls, so the design minimises both:
 
 1. **4 LLM calls in the best case** (Analyst, Architect, Coder, Tester); the Debugger only runs
-   when tests fail, at most `MAX_FIX_ROUNDS` times (default 2), and stops early when a round
-   brings no improvement.
+   when tests fail, at most `MAX_FIX_ROUNDS` times (default 5). A round that makes the tests worse
+   is rolled back, and the next round is told what was tried so it does not repeat it.
 2. **The Tester never sees full source files.** The workspace's `extract_api` tool parses the
    code with Python's `ast` and sends only signatures and first docstring lines.
 3. **Compact JSON** (no whitespace) for spec and design in prompts; later agents get a trimmed

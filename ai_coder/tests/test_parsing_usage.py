@@ -76,3 +76,12 @@ def test_usage_tracker_aggregates(tmp_path):
 def test_estimate_tokens():
     """Token estimates are about four characters per token."""
     assert estimate_tokens("") == 0 and estimate_tokens("abcd" * 10) == 10
+
+
+def test_project_requirements_adds_mcp_only_when_imported():
+    """The generated requirements.txt lists the MCP SDK only if the generated code imports it."""
+    from ai_coder.orchestrator import project_requirements
+    assert project_requirements({"a.py": "import json\n"}) == "pytest>=7\n"
+    with_mcp = project_requirements({"pkg/mcp_server.py": "from mcp.server.fastmcp import FastMCP\n"})
+    assert with_mcp == "pytest>=7\nmcp>=1.9,<2\n"
+    assert project_requirements({"a.py": "import mcpx\n# import mcp in a comment"}) == "pytest>=7\n"
